@@ -15,7 +15,7 @@ export default async function handler(req, res) {
 
   const parts = [];
 
-  for (const f of files.slice(0, 4)) {
+  for (const f of files.slice(0, 6)) {
     if (f?.base64 && f?.mimeType) {
       parts.push({
         inline_data: {
