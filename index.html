@@ -10,24 +10,26 @@
     textarea { width: 100%; height: 120px; padding: 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-family: inherit; }
     button { background: #1d4ed8; color: #fff; border: 0; padding: 10px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; }
     button.secondary { background: #475569; }
+    button.small { padding: 4px 8px; font-size: 12px; background: #dc2626; margin-left: 8px; }
     button:disabled { opacity: 0.6; cursor: not-allowed; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
     th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; font-size: 14px; }
     th { background: #f1f5f9; }
     .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
     .hint { color: #475569; font-size: 13px; margin-top: 6px; }
+    .chip { display: inline-flex; align-items: center; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 999px; padding: 4px 10px; margin: 4px 6px 0 0; font-size: 13px; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>CA Inter Dynamic Backlog Planner</h1>
-    <p>Upload timetable PDFs or screenshots, and write what you want in any language (Hindi, Hinglish, English, typos allowed). No login needed.</p>
+    <p>Upload multiple PDFs or screenshots (Accounts, DT, Law, etc.) and write what you want in Hindi, Hinglish, or English. No login needed.</p>
 
     <input id="fileInput" type="file" accept=".pdf,image/*" multiple />
-    <div id="fileList" class="hint"></div>
+    <div id="fileQueue" class="hint"></div>
 
     <div style="margin-top:10px;">
-      <textarea id="instructionInput" placeholder="Example: is pdf me 20 dec se 31 dec tk ka krna h, acc dt 25 min jaldi hote h, law +10 min extra, max 9 hrs a day"></textarea>
+      <textarea id="instructionInput" placeholder="Example: Accounts, DT, Law ke teeno pdfs me 1 dec se 25 dec tk ka backlog krna h, acc dt -25m, law +10m, max 9 hrs/day"></textarea>
     </div>
 
     <div class="row">
@@ -45,14 +47,46 @@
   </div>
 
   <script>
-    const STORAGE_KEY = "ca_inter_dynamic_planner_v2";
+    const STORAGE_KEY = "ca_inter_dynamic_planner_v3";
     let state = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{"dailyHours":9,"lectures":[]}');
+    let queuedFiles = [];
     document.getElementById("dailyHours").value = state.dailyHours || 9;
 
     function save() {
       state.dailyHours = Number(document.getElementById("dailyHours").value || 9);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     }
+
+    function renderQueue() {
+      const el = document.getElementById("fileQueue");
+      if (!queuedFiles.length) {
+        el.textContent = "No files selected (you can still generate from text instructions).";
+        return;
+      }
+      el.innerHTML = queuedFiles.map((f, i) => `
+        <span class="chip">
+          ${f.name} (${(f.size / (1024 * 1024)).toFixed(1)} MB)
+          <button type="button" class="small" data-remove="${i}">x</button>
+        </span>
+      `).join("");
+      el.querySelectorAll("[data-remove]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          queuedFiles.splice(Number(btn.getAttribute("data-remove")), 1);
+          renderQueue();
+        });
+      });
+    }
+
+    document.getElementById("fileInput").addEventListener("change", (e) => {
+      const picked = Array.from(e.target.files || []);
+      for (const f of picked) {
+        if (queuedFiles.length >= 10) break;
+        const exists = queuedFiles.some(x => x.name === f.name && x.size === f.size);
+        if (!exists) queuedFiles.push(f);
+      }
+      e.target.value = "";
+      renderQueue();
+    });
 
     function fileToBase64(file) {
       return new Promise((resolve, reject) => {
@@ -67,12 +101,24 @@
       });
     }
 
-    document.getElementById("fileInput").addEventListener("change", (e) => {
-      const files = Array.from(e.target.files || []);
-      document.getElementById("fileList").textContent = files.length
-        ? "Selected: " + files.map(f => f.name).join(", ")
-        : "";
-    });
+    function makeBatches(files, maxBatchBytes = 3.2 * 1024 * 1024) {
+      if (!files.length) return [[]];
+      const batches = [];
+      let cur = [], curBytes = 0;
+      for (const f of files) {
+        const est = f.size * 1.35;
+        if (cur.length && (curBytes + est > maxBatchBytes || cur.length >= 2)) {
+          batches.push(cur);
+          cur = [f];
+          curBytes = est;
+        } else {
+          cur.push(f);
+          curBytes += est;
+        }
+      }
+      if (cur.length) batches.push(cur);
+      return batches;
+    }
 
     function renderSchedule() {
       save();
@@ -134,42 +180,56 @@
 
     document.getElementById("generateBtn").addEventListener("click", async () => {
       const instruction = document.getElementById("instructionInput").value.trim();
-      const rawFiles = Array.from(document.getElementById("fileInput").files || []);
-      if (!instruction && !rawFiles.length) return alert("Upload a PDF/photo or write your instruction first.");
+      if (!instruction && !queuedFiles.length) {
+        return alert("Upload files or write your instruction first.");
+      }
 
       const btn = document.getElementById("generateBtn");
       const status = document.getElementById("status");
       btn.disabled = true;
-      status.textContent = "Reading PDFs/images & building timetable with AI...";
 
       try {
-        const files = [];
-        for (const f of rawFiles.slice(0, 4)) {
-          if (f.size > 8 * 1024 * 1024) throw new Error(`${f.name} is larger than 8 MB.`);
-          files.push(await fileToBase64(f));
+        const batches = makeBatches(queuedFiles);
+        const merged = [];
+        let suggestedHours = null;
+
+        for (let i = 0; i < batches.length; i++) {
+          const batch = batches[i];
+          status.textContent = `Processing batch ${i + 1} of ${batches.length}...`;
+
+          const encoded = [];
+          for (const f of batch) {
+            if (f.size > 6 * 1024 * 1024) {
+              throw new Error(`${f.name} is too large (>6 MB). Split or compress it first.`);
+            }
+            encoded.push(await fileToBase64(f));
+          }
+
+          const res = await fetch("/api/parse", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ instruction, files: encoded })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Batch ${i + 1} failed`);
+
+          if (data.daily_hours && suggestedHours === null) suggestedHours = data.daily_hours;
+          for (const item of (data.lectures || [])) {
+            merged.push({
+              id: `${Date.now()}_${merged.length}`,
+              subject: item.subject || "General",
+              lecture: item.lecture || "Lecture",
+              duration_mins: Number(item.duration_mins || 60),
+              done: false
+            });
+          }
         }
 
-        const res = await fetch("/api/parse", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ instruction, files })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to generate timetable");
-
-        if (data.daily_hours) {
-          document.getElementById("dailyHours").value = data.daily_hours;
-        }
-        state.lectures = (data.lectures || []).map((item, idx) => ({
-          id: `${Date.now()}_${idx}`,
-          subject: item.subject || "General",
-          lecture: item.lecture || "Lecture",
-          duration_mins: Number(item.duration_mins || 60),
-          done: false
-        }));
+        if (suggestedHours) document.getElementById("dailyHours").value = suggestedHours;
+        state.lectures = merged;
         save();
         renderSchedule();
-        status.textContent = `Generated ${state.lectures.length} lectures.`;
+        status.textContent = `Generated ${merged.length} lectures across ${batches.length} batch(es).`;
       } catch (err) {
         status.textContent = "Error: " + err.message;
       } finally {
@@ -184,6 +244,7 @@
       renderSchedule();
     });
 
+    renderQueue();
     renderSchedule();
   </script>
 </body>
