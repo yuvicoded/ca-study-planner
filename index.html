@@ -3,55 +3,85 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CA Inter Backlog Planner (No Login)</title>
+  <title>CA Inter Dynamic Backlog Planner</title>
   <style>
-    body { font-family: system-ui, Arial, sans-serif; max-width: 900px; margin: 32px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    body { font-family: system-ui, Arial, sans-serif; max-width: 960px; margin: 28px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
     .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
-    textarea { width: 100%; height: 150px; padding: 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-family: monospace; }
+    textarea { width: 100%; height: 120px; padding: 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-family: inherit; }
     button { background: #1d4ed8; color: #fff; border: 0; padding: 10px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #475569; }
     button:disabled { opacity: 0.6; cursor: not-allowed; }
-    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
     th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; font-size: 14px; }
     th { background: #f1f5f9; }
-    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+    .hint { color: #475569; font-size: 13px; margin-top: 6px; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>CA Inter Backlog Planner</h1>
-    <p>Paste your timetable text/CSV below and click <b>Parse with AI</b>. Progress stays in your browser (no login).</p>
-    <textarea id="rawInput" placeholder="Example:
-Adv Accounts | 25 Part 1 - Buy Back | 91 mins
-DT | Day -20 Capital Gain | 158 mins
-Law | Lecture 4.1 - Share Capital | 168 mins"></textarea>
-    <div class="row">
-      <button id="parseBtn">Parse with AI</button>
-      <label>Daily Hours: <input id="dailyHours" type="number" value="9" min="3" max="16" style="width:64px;padding:6px;" /></label>
-      <button id="rebuildBtn" type="button">Rebuild Schedule</button>
+    <h1>CA Inter Dynamic Backlog Planner</h1>
+    <p>Upload timetable PDFs or screenshots, and write what you want in any language (Hindi, Hinglish, English, typos allowed). No login needed.</p>
+
+    <input id="fileInput" type="file" accept=".pdf,image/*" multiple />
+    <div id="fileList" class="hint"></div>
+
+    <div style="margin-top:10px;">
+      <textarea id="instructionInput" placeholder="Example: is pdf me 20 dec se 31 dec tk ka krna h, acc dt 25 min jaldi hote h, law +10 min extra, max 9 hrs a day"></textarea>
     </div>
-    <p id="status"></p>
+
+    <div class="row">
+      <button id="generateBtn">Generate Dynamic Timetable</button>
+      <label>Daily Hours: <input id="dailyHours" type="number" value="9" min="3" max="16" style="width:64px;padding:6px;" /></label>
+      <button id="rebuildBtn" class="secondary" type="button">Rebuild Schedule</button>
+      <button id="clearBtn" class="secondary" type="button">Clear Saved</button>
+    </div>
+    <p id="status" class="hint"></p>
   </div>
 
   <div class="card">
-    <h2>Generated Timetable</h2>
+    <h2>Dynamic Timetable</h2>
     <div id="scheduleOut"></div>
   </div>
 
   <script>
-    const STORAGE_KEY = "ca_inter_planner_v1";
-    let lectures = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    const STORAGE_KEY = "ca_inter_dynamic_planner_v2";
+    let state = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{"dailyHours":9,"lectures":[]}');
+    document.getElementById("dailyHours").value = state.dailyHours || 9;
 
     function save() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(lectures));
+      state.dailyHours = Number(document.getElementById("dailyHours").value || 9);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     }
 
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || "");
+          const base64 = res.includes(",") ? res.split(",")[1] : res;
+          resolve({ name: file.name, mimeType: file.type || "application/octet-stream", base64 });
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    document.getElementById("fileInput").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      document.getElementById("fileList").textContent = files.length
+        ? "Selected: " + files.map(f => f.name).join(", ")
+        : "";
+    });
+
     function renderSchedule() {
-      const hours = Math.max(1, Number(document.getElementById("dailyHours").value || 9));
-      const capMins = hours * 60;
+      save();
+      const capMins = Math.max(1, state.dailyHours) * 60;
       const out = document.getElementById("scheduleOut");
+      const lectures = state.lectures || [];
 
       if (!lectures.length) {
-        out.innerHTML = "<p>No lectures yet.</p>";
+        out.innerHTML = "<p>No lectures loaded yet.</p>";
         return;
       }
 
@@ -71,7 +101,8 @@ Law | Lecture 4.1 - Share Capital | 168 mins"></textarea>
       }
       if (cur.length) days.push({ items: cur, mins: curMins });
 
-      let html = days.map((d, i) => `
+      const doneCount = lectures.filter(x => x.done).length;
+      const html = days.map((d, i) => `
         <h3>Day ${i + 1} (${(d.mins / 60).toFixed(1)} hrs)</h3>
         <table>
           <tr><th>Done</th><th>Subject</th><th>Lecture</th><th>Mins</th></tr>
@@ -86,15 +117,14 @@ Law | Lecture 4.1 - Share Capital | 168 mins"></textarea>
         </table>
       `).join("");
 
-      const doneCount = lectures.filter(x => x.done).length;
-      out.innerHTML = `<p><b>Progress:</b> ${doneCount} / ${lectures.length} done</p>` + html;
+      out.innerHTML = `<p><b>Remaining Progress:</b> ${doneCount} / ${lectures.length} done | <b>Remaining Days:</b> ${days.length}</p>` + html;
 
       out.querySelectorAll("input[type=checkbox]").forEach(cb => {
         cb.addEventListener("change", (e) => {
           const id = e.target.getAttribute("data-id");
-          const target = lectures.find(x => x.id === id);
-          if (target) {
-            target.done = e.target.checked;
+          const item = state.lectures.find(x => x.id === id);
+          if (item) {
+            item.done = e.target.checked;
             save();
             renderSchedule();
           }
@@ -102,23 +132,35 @@ Law | Lecture 4.1 - Share Capital | 168 mins"></textarea>
       });
     }
 
-    document.getElementById("parseBtn").addEventListener("click", async () => {
-      const text = document.getElementById("rawInput").value.trim();
-      if (!text) return alert("Paste some timetable text first.");
-      const btn = document.getElementById("parseBtn");
+    document.getElementById("generateBtn").addEventListener("click", async () => {
+      const instruction = document.getElementById("instructionInput").value.trim();
+      const rawFiles = Array.from(document.getElementById("fileInput").files || []);
+      if (!instruction && !rawFiles.length) return alert("Upload a PDF/photo or write your instruction first.");
+
+      const btn = document.getElementById("generateBtn");
       const status = document.getElementById("status");
       btn.disabled = true;
-      status.textContent = "Parsing...";
+      status.textContent = "Reading PDFs/images & building timetable with AI...";
 
       try {
+        const files = [];
+        for (const f of rawFiles.slice(0, 4)) {
+          if (f.size > 8 * 1024 * 1024) throw new Error(`${f.name} is larger than 8 MB.`);
+          files.push(await fileToBase64(f));
+        }
+
         const res = await fetch("/api/parse", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text })
+          body: JSON.stringify({ instruction, files })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Parse failed");
-        lectures = (data.lectures || []).map((item, idx) => ({
+        if (!res.ok) throw new Error(data.error || "Failed to generate timetable");
+
+        if (data.daily_hours) {
+          document.getElementById("dailyHours").value = data.daily_hours;
+        }
+        state.lectures = (data.lectures || []).map((item, idx) => ({
           id: `${Date.now()}_${idx}`,
           subject: item.subject || "General",
           lecture: item.lecture || "Lecture",
@@ -127,7 +169,7 @@ Law | Lecture 4.1 - Share Capital | 168 mins"></textarea>
         }));
         save();
         renderSchedule();
-        status.textContent = `Loaded ${lectures.length} lectures.`;
+        status.textContent = `Generated ${state.lectures.length} lectures.`;
       } catch (err) {
         status.textContent = "Error: " + err.message;
       } finally {
@@ -136,6 +178,12 @@ Law | Lecture 4.1 - Share Capital | 168 mins"></textarea>
     });
 
     document.getElementById("rebuildBtn").addEventListener("click", renderSchedule);
+    document.getElementById("clearBtn").addEventListener("click", () => {
+      localStorage.removeItem(STORAGE_KEY);
+      state = { dailyHours: 9, lectures: [] };
+      renderSchedule();
+    });
+
     renderSchedule();
   </script>
 </body>
